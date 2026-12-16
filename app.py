@@ -496,9 +496,9 @@ def main():
 
             modal_button_clicked = False
             try:
-                selector = 'div[role="dialog"] button.btn-primary' 
-                sb.click(selector, timeout=8)
-                modal_button_clicked = True
+                modal_button_clicked = click_renew_confirm(sb) 
+                pass
+                pass
                 print("✅ 已点击续期按钮")
             except Exception as e:
                 print(f"续期按钮点击失败: {e}")
@@ -515,7 +515,7 @@ def main():
             except Exception:
                 new_page_text = sb.get_page_source()
             new_expiry = get_expiry_from_dom(sb) or extract_expiry_date(new_page_text)
-            new_match = re.search(r"(?:Renewal cooldown|Renew in)\s+(\d{1,2}:\d{2}:\d{2})", new_page_text)
+            new_match = re.search(r"(?:Renewal cooldown|Renew again in|Renew in|cooldown)[^\d]{0,20}(\d{1,2}:\d{2}:\d{2})", new_page_text)
             if new_match:
                 new_countdown = new_match.group(1)
                 print(f"✅ 续期成功！新的倒计时: {new_countdown}")
@@ -570,6 +570,67 @@ def main():
                 )
 
         print("🏁 脚本执行完毕")
+
+if __name__ == "__main__":
+    pass  # main() moved below click_renew_confirm
+
+
+def click_renew_confirm(sb):
+    """诊断并点击续期弹窗确认按钮；弹窗未关闭时重试一次。"""
+    js_state = """
+    const toast=[...document.querySelectorAll('[role="alert"],[role="status"],.toast,[class*="toast"]')].map(e=>(e.innerText||'').trim()).filter(Boolean).join(' | ');
+    const d=document.querySelector('div[role="dialog"]');
+    if(!d) return {open:false,dialog:'',buttons:[],toast:toast.slice(0,300)};
+    const btns=[...d.querySelectorAll('button')].map(b=>({text:(b.innerText||'').trim(),disabled:!!b.disabled,cls:String(b.className)}));
+    return {open:true,dialog:(d.innerText||'').trim().slice(0,500),buttons:btns,toast:toast.slice(0,300)};
+    """
+    js_click = """
+    const d=document.querySelector('div[role="dialog"]');
+    if(!d) return '';
+    const btns=[...d.querySelectorAll('button')].filter(b=>!b.disabled);
+    const target=btns.find(b=>/renew|续期/i.test(b.innerText||''))||btns.find(b=>String(b.className).includes('btn-primary'));
+    if(!target) return '';
+    const label=(target.innerText||'').trim();
+    target.click();
+    return label;
+    """
+    for attempt in (1, 2):
+        state = {}
+        for _ in range(30):
+            try:
+                state = sb.execute_script(js_state) or {}
+            except Exception as e:
+                print(f"⚠️ 读取弹窗状态失败: {e}")
+                break
+            if not state.get("open"):
+                print(f"ℹ️ 续期弹窗已关闭，提示: {state.get('toast')!r}")
+                return True
+            if any((not b.get("disabled")) and ("renew" in (b.get("text") or "").lower() or "续期" in (b.get("text") or "")) for b in state.get("buttons", [])):
+                break
+            time.sleep(1)
+        print(f"🔎 弹窗诊断(第{attempt}次): text={state.get('dialog')!r} buttons={state.get('buttons')} toast={state.get('toast')!r}")
+        label = ""
+        try:
+            label = sb.execute_script(js_click) or ""
+        except Exception as e:
+            print(f"⚠️ 点击弹窗确认按钮失败: {e}")
+        print(f"✅ 已点击弹窗确认按钮: {label!r}" if label else "⚠️ 未找到可用的弹窗续期按钮")
+        if not label:
+            return False
+        for _ in range(20):
+            time.sleep(1)
+            try:
+                state = sb.execute_script(js_state) or {}
+            except Exception:
+                state = {}
+            if state.get("toast"):
+                print(f"🔎 点击后提示: {state.get('toast')!r}")
+            if not state.get("open"):
+                print("✅ 点击后弹窗已关闭")
+                return True
+        print(f"⚠️ 点击后弹窗仍未关闭: text={state.get('dialog')!r} buttons={state.get('buttons')} toast={state.get('toast')!r}")
+    return False
+
 
 if __name__ == "__main__":
     main()
